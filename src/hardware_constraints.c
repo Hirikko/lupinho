@@ -149,6 +149,34 @@ const HardwareConstraintMetrics *hardware_constraints_get_metrics(void) {
     return &hardware_metrics;
 }
 
+/*
+ * Contagem EXATA de instruções Lua do frame em curso, lida de dentro
+ * do próprio Lua. Replica a conta que hardware_constraints_lua_end_frame
+ * faz, mas sem depender do fim do frame: soma os hooks completos
+ * (eventos * 1000) ao resto parcial guardado em lua_State->hookcount.
+ * Sem isto, ui.stat(10) lido durante o update vê apenas múltiplos de
+ * 1000 (ou 0, logo após o begin_frame zerar o contador).
+ */
+uint32_t hardware_constraints_lua_instructions_live(void) {
+    if (hardware_metrics.lua_watchdog_triggered) {
+        return hardware_metrics.lua_instructions_limit;
+    }
+    if (lua_watchdog_state == NULL) {
+        return hardware_metrics.lua_instructions;
+    }
+
+    uint32_t remainder = 0;
+    if (lua_watchdog_state->basehookcount > lua_watchdog_state->hookcount) {
+        remainder = (uint32_t)(lua_watchdog_state->basehookcount - lua_watchdog_state->hookcount);
+    }
+
+    uint32_t total = lua_watchdog_hook_events * LUPI_LUA_WATCHDOG_HOOK_INTERVAL + remainder;
+    if (total > hardware_metrics.lua_instructions_limit) {
+        total = hardware_metrics.lua_instructions_limit;
+    }
+    return total;
+}
+
 bool hardware_constraints_enabled(void) {
     return hardware_metrics.enabled;
 }

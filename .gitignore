@@ -18,8 +18,6 @@ src/*.debug.web.o
 src/main.web-game.o
 
 # Saída das builds
-dist/*
 !dist/.keep
-site/dist/*
 !site/dist/.keep
 site/index.zip

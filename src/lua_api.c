@@ -815,6 +815,15 @@ int lua_stat(lua_State *L) {
             value = (double)(emscripten_get_heap_max() / 1024.0);
             #endif
             break;
+        case 9: // Bytes usados no drawlist do frame em curso
+            {
+                const HardwareConstraintMetrics *m = hardware_constraints_get_metrics();
+                value = (double)m->drawlist_bytes;
+            }
+            break;
+        case 10: // Instruções Lua do frame em curso (valor EXATO ao vivo)
+            value = (double)hardware_constraints_lua_instructions_live();
+            break;
 
         default:
             value = 0.0;

@@ -1,29 +1,32 @@
 {
-	"name": "Lupinho Development",
-	"build": {
-		"context": "..",
-		"dockerfile": "../Dockerfile"
-	},
-	"workspaceFolder": "/workspace",
-	"remoteUser": "root",
-	"customizations": {
-		"vscode": {
-			"settings": {
-				"lua.runtime.version": "Lua 5.1",
-				"lua.workspace.library": [
-					"/usr/local/share/lua/5.1"
-				]
-			},
-			"extensions": [
-				"JohnnyMorganz.stylua",
-				"sumneko.lua",
-				"ms-vscode.cmake-tools",
-				"ms-vscode.cpptools"
-			]
-		}
-	},
-	"mounts": [
-		"source=${localWorkspaceFolder},target=/lupinho/,type=bind"
-	],
-	"postCreateCommand": "echo 'Dev container for Lupinho is ready!'"
+  "name": "Lupinho Development",
+  "build": {
+    "context": "..",
+    "dockerfile": "../Dockerfile"
+  },
+  "workspaceFolder": "/workspace",
+  "remoteUser": "root",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "lua.runtime.version": "Lua 5.5.1",
+        "lua.workspace.library": [
+          "/usr/local/share/lua/5.5.1",
+          "/workspace/lupi-codec"
+        ]
+      },
+      "extensions": [
+        "JohnnyMorganz.stylua",
+        "sumneko.lua",
+        "ms-vscode.cmake-tools",
+        "ms-vscode.cpptools"
+      ]
+    }
+  },
+  "mounts": [
+    "source=${localWorkspaceFolder},target=/lupinho/,type=bind",
+    "source=${localWorkspaceFolder}/../lupi-codec,target=/workspace/lupi-codec,type=bind,consistency=cached"
+  ],
+  "postCreateCommand": "echo 'Lupinho devcontainer ready — Lua 5.5.1, CMake, Codec side-by-side.'",
+  "features": {}
 }

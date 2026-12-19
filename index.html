@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lupinho Console - Emulador Web</title>
+  <style>
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: #121212; color: #e0e0e0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      min-height: 100vh; margin: 0;
+    }
+    h1 { margin-bottom: 10px; color: #4caf50; }
+    #drop-zone {
+      border: 3px dashed #4caf50; border-radius: 12px; padding: 40px; text-align: center;
+      width: 80%; max-width: 500px; transition: all 0.3s ease; cursor: pointer;
+      background: #1e1e1e;
+    }
+    #drop-zone.dragover { background: #2a3a2a; border-color: #81c784; transform: scale(1.02); }
+    #drop-zone p { margin: 0 0 15px 0; font-size: 1.1em; }
+    .btn {
+      background: #4caf50; color: white; border: none; padding: 10px 24px;
+      border-radius: 6px; cursor: pointer; font-size: 1em; font-weight: bold;
+    }
+    .btn:hover { background: #43a047; }
+    #status { margin-top: 20px; color: #aaa; font-size: 0.95em; min-height: 1.2em; }
+    #file-input { display: none; }
+
+    /* Canvas do jogo (inicialmente oculto até carregar) */
+    #game-container { display: none; margin-top: 20px; text-align: center; }
+    canvas { border: 2px solid #333; border-radius: 4px; max-width: 100%; }
+  </style>
+</head>
+<body>
+
+  <h1>🎮 LUPI CONSOLE</h1>
+
+  <!-- Área de Drop -->
+  <div id="drop-zone">
+    <p>💾 Arraste um arquivo <strong>.lupi</strong> aqui</p>
+    <p>ou</p>
+    <label class="btn" for="file-input">Selecionar Arquivo</label>
+    <input type="file" id="file-input" accept=".lupi">
+    <p style="font-size: 0.8em; margin-top: 15px; color: #888;">.lupi — cartucho de jogo Lupi</p>
+  </div>
+
+  <div id="status">⏳ Inicializando o runtime WebAssembly...</div>
+
+  <!-- Container do Jogo (aparece após carregar) -->
+  <div id="game-container">
+    <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+    <br>
+    <button class="btn" onclick="location.reload()" style="margin-top: 15px; background: #f44336;">Reiniciar / Trocar Jogo</button>
+  </div>
+
+  <!--
+    CONFIGURAÇÃO DO MÓDULO EMScripten
+    Deve vir ANTES do script game.js para surtir efeito
+  -->
+  <script>
+    window.Module = {
+      // Canvas onde o jogo será renderizado
+      canvas: (function() { return document.getElementById('canvas'); })(),
+
+      // Instrui o Emscripten a buscar .wasm e .data na pasta correta do seu Makefile
+      locateFile: function(path) {
+        // Se o seu Makefile gera em "site/dist/", use 'site/dist/' + path
+        // Se você mover para a raiz como "dist/", use 'dist/' + path
+        if (path.endsWith('.wasm') || path.endsWith('.data')) {
+          return 'site/dist/' + path;
+        }
+        return path;
+      },
+
+      // Chamado quando o WebAssembly termina de carregar
+      onRuntimeInitialized: function() {
+        document.getElementById('status').innerText = '✅ Runtime Lupinho pronto! Pode carregar o jogo.';
+        document.getElementById('status').style.color = '#4caf50';
+
+        // Se o usuário arrastou o arquivo antes do WASM carregar, processa agora
+        if (window.pendingLupiFile) {
+          processLupiFile(window.pendingLupiFile);
+          window.pendingLupiFile = null;
+        }
+      },
+
+      // Opcional: Esconder logs de carregamento do Emscripten
+      print: function(text) { console.log('Lupinho:', text); },
+      printErr: function(text) { console.error('Lupinho Error:', text); }
+    };
+  </script>
+
+  <!-- Carrega o script gerado pelo seu Makefile (make web / make production) -->
+  <script src="site/dist/game.js"></script>
+
+  <script>
+    const dropZone = document.getElementById('drop-zone');
+    const fileInput = document.getElementById('file-input');
+    const statusText = document.getElementById('status');
+    const gameContainer = document.getElementById('game-container');
+
+    // --- Lógica de Drag-and-Drop ---
+    ['dragenter', 'dragover'].forEach(eventName => {
+      dropZone.addEventListener(eventName, (e) => {
+        e.preventDefault(); e.stopPropagation();
+        dropZone.classList.add('dragover');
+      }, false);
+    });
+
+    ['dragleave', 'drop'].forEach(eventName => {
+      dropZone.addEventListener(eventName, (e) => {
+        e.preventDefault(); e.stopPropagation();
+        dropZone.classList.remove('dragover');
+      }, false);
+    });
+
+    dropZone.addEventListener('drop', (e) => {
+      const files = e.dataTransfer.files;
+      if (files.length > 0) handleFile(files[0]);
+    });
+
+    fileInput.addEventListener('change', (e) => {
+      if (e.target.files.length > 0) handleFile(e.target.files[0]);
+    });
+
+    // --- Processamento do Arquivo ---
+    function handleFile(file) {
+      if (!file.name.toLowerCase().endsWith('.lupi')) {
+        statusText.innerText = '❌ Erro: Por favor, selecione um arquivo .lupi válido.';
+        statusText.style.color = '#f44336';
+        return;
+      }
+
+      statusText.innerText = `⏳ Carregando ${file.name}...`;
+
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        const arrayBuffer = e.target.result;
+
+        // Se o WASM ainda não estiver pronto, guarda em pendência
+        if (!window.Module || !window.Module.FS) {
+          window.pendingLupiFile = file;
+          window.pendingLupiBuffer = arrayBuffer;
+          statusText.innerText = '⏳ Aguardando finalização do WebAssembly...';
+          return;
+        }
+        processLupiFile(file, arrayBuffer);
+      };
+      reader.readAsArrayBuffer(file);
+    }
+
+    function processLupiFile(file, arrayBuffer) {
+      try {
+        const FS = window.Module.FS;
+        const filePath = '/cartucho.lupi';
+
+        // 1. Escreve os bytes no sistema de arquivos virtual do Emscripten
+        const uint8Array = new Uint8Array(arrayBuffer);
+        FS.writeFile(filePath, uint8Array);
+
+        statusText.innerText = `✅ ${file.name} carregado. Iniciando o jogo...`;
+
+        // 2. Chama a função exportada no seu Makefile: "_lupi_load_game"
+        // O Emscripten remove o underline inicial, então chamamos 'lupi_load_game'
+        if (typeof window.Module.ccall === 'function') {
+          window.Module.ccall(
+            'lupi_load_game', // Nome da função no C (sem o _)
+            null,             // Tipo de retorno (void)
+            ['string'],       // Tipos dos argumentos
+            [filePath]        // Valores dos argumentos
+          );
+
+          // 3. Mostra o canvas e esconde a área de drop
+          dropZone.style.display = 'none';
+          gameContainer.style.display = 'block';
+          statusText.innerText = '🎮 Jogo rodando!';
+        } else {
+          console.error("Função 'lupi_load_game' não encontrada. Verifique o EXPORTED_FUNCTIONS no Makefile.");
+        }
+      } catch (err) {
+        console.error(err);
+        statusText.innerText = '❌ Erro ao injetar arquivo no WebAssembly.';
+        statusText.style.color = '#f44336';
+      }
+    }
+  </script>
+</body>
+</html>

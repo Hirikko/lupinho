@@ -15,7 +15,7 @@
 #define FUR_PLAYER_RATE 44100
 #define FUR_PLAYER_CHANNELS 2
 #define FUR_PLAYER_BUFFER_FRAMES 256
-#define FUR_PLAYER_MAX_CHANNELS 128
+#define FUR_PLAYER_MAX_CHANNELS 16
 
 // Diagnóstico temporário de inicialização e callback.
 static unsigned int FurPlayer_InitCount = 0;
