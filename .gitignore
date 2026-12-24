@@ -1,23 +1,26 @@
-# Fonte do Furnace — não versionar (é ~1 GB e só serve para rebuildar a lib)
-src/furnace/
+# Objetos de compilação (raiz de src/)
+/src/*.o
+/src/*.web.o
+/src/*.debug.web.o
+/src/*.prod.web.o
+/src/main.web-game.o
 
-# Build intermediária do Furnace
-src/music/furnace-build-*/
-src/music/fur_player-*.o
+# Cache CMake/Ninja do Furnace
+/src/music/furnace-build-web/
+/src/music/furnace-build-*/
 
-# Build intermediária do Raylib Web
-src/libs/web/raylib-build/
+# Symlink da fonte do Furnace (aponta para fora do repo)
+/src/furnace
 
-# Build nativa Linux (cada um compila)
-src/libs/linux/raylib/*.a
-src/libs/linux/raylib/*.o
+# Saídas de build (regeneráveis) — manter só .keep
+/site/dist/*
+!/site/dist/.keep
+/dist/*
+!/dist/.keep
 
-# Objetos compilados do Lupinho
-src/*.web.o
-src/*.debug.web.o
-src/main.web-game.o
-
-# Saída das builds
-!dist/.keep
-!site/dist/.keep
-site/index.zip
+# Temporários / SO
+*.log
+LOG.md
+*.tmp
+.DS_Store
+Thumbs.db

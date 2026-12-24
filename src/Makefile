@@ -21,8 +21,10 @@ CC_NATIVE = gcc
 # FURNACE
 # ====================
 
-# Fonte do Furnace (só necessária para REBUILDAR a lib, não para compilar o Lupinho)
-FURNACE_SRC := $(SRC_DIR)/furnace
+# Fonte do Furnace: tenta src/furnace; se não existir, ../../furnace (layout atual).
+# Sobrescreva se precisar: make debug FURNACE_SRC=/caminho/para/furnace
+# Escolhe o primeiro candidato que REALMENTE contém engine.h (ignora pasta vazia/link aninhado)
+FURNACE_SRC := $(firstword $(foreach d,$(SRC_DIR)/furnace $(abspath $(SRC_DIR)/../../furnace),$(if $(wildcard $(d)/src/engine/engine.h),$(d))))
 
 # Pasta versionada com os artefatos pré-compilados
 FURNACE_WEB_DIR := $(SRC_DIR)/libs/web/furnace-web
@@ -30,7 +32,7 @@ FURNACE_LIB := $(FURNACE_WEB_DIR)/libfurengine.a
 FURNACE_DEPS_FILE := $(FURNACE_WEB_DIR)/furengine-libs.txt
 
 # Lê o manifesto de dependências diretamente (já contém paths relativos a src/)
-FURNACE_DEPS := $(shell cat "$(FURNACE_DEPS_FILE)" 2>/dev/null)
+FURNACE_DEPS = $(shell cat "$(FURNACE_DEPS_FILE)" 2>/dev/null)
 
 FUR_PLAYER_OBJ := $(FURNACE_WEB_DIR)/fur_player-web.o
 
@@ -51,7 +53,7 @@ endif
 
 FUR_LINK_FLAGS := -s USE_ZLIB=1 -s DISABLE_EXCEPTION_CATCHING=0
 
-FUR_LIBS := $(FURNACE_LIB) $(FURNACE_DEPS) $(FUR_LINK_FLAGS)
+FUR_LIBS = $(FURNACE_LIB) $(FURNACE_DEPS) $(FUR_LINK_FLAGS)
 
 # ====================
 # RAYLIB
@@ -183,6 +185,11 @@ LINUX_STATIC_OUTPUT  := $(LINUX_OUTPUT_DIR)/lupinho-static
                 $(CFLAGS) $(EM_COMPILE_FLAGS) $(DEBUG_FLAGS) $(OPTIMIZATION) \
                 -c $< -o $@
 
+%.prod.web.o: %.c
+	$(CC) $(RAYLIB_INCLUDE) $(LUA_WEB_INCLUDE) \
+		$(CFLAGS) $(EM_COMPILE_FLAGS) $(PROD_CFLAGS) \
+		-c $< -o $@
+
 production: check-libs $(PROD_OBJECTS) $(FUR_PLAYER_OBJ)
 	@mkdir -p "$(dir $(WEB_OUTPUT))"
 	$(CXX) $(PROD_OBJECTS) $(FUR_PLAYER_OBJ) \
@@ -198,19 +205,84 @@ ifeq ($(wildcard $(FURNACE_SRC)/src/engine/engine.h),)
     # Sem fonte do Furnace: .o é tratado como artefato pré-compilado
     $(FUR_PLAYER_OBJ):
 	@echo "Usando fur_player-web.o pré-compilado."
-	@test -f "$@" || (echo "ERRO: $@ não encontrado. Regenere-o com ./build_furnace.sh"; exit 1)
+	@test -f "$@" || (echo "ERRO: $@ não encontrado. Restaure a fonte do Furnace e rode: make furnace-web"; exit 1)
 	@if [ music/fur_player.cpp -nt "$@" ]; then \
 		echo ""; \
 		echo "AVISO: music/fur_player.cpp é mais novo que $@."; \
 		echo "       Edições neste arquivo NÃO entrarão no build."; \
-		echo "       Para recompilar, restaure src/furnace/ e rode build_furnace.sh."; \
+		echo "       Para recompilar, restaure a fonte do Furnace e rode: make furnace-web."; \
 		echo ""; \
 	fi
 else
-    # Com fonte do Furnace: recompila normalmente
-    $(FUR_PLAYER_OBJ): music/fur_player.cpp music/fur_player.h
-		$(CXX) $(FUR_CXXFLAGS) -Wall $(OPTIMIZATION) -c $< -o $@
+    # Com fonte do Furnace: recompila quando o adapter OU a lib mudam.
+    # $(FURNACE_LIB) como pré-requisito evita ABI mismatch: lib nova → adapter novo.
+    $(FUR_PLAYER_OBJ): music/fur_player.cpp music/fur_player.h $(FURNACE_LIB)
+	$(CXX) $(FUR_CXXFLAGS) -Wall $(OPTIMIZATION) -c $< -o $@
 endif
+
+# ====================
+# FURNACE — REBUILD AUTOMÁTICO (só quando a fonte existe)
+# ====================
+# Stamp: se qualquer .cpp/.h/.ipp do Furnace for mais novo que o stamp,
+# roda o build_furnace.sh (Ninja incremental: só recompila o que mudou).
+FURNACE_STAMP := $(SRC_DIR)/music/furnace-build-web/.lupinho-web.stamp
+FURNACE_AUTO :=
+
+ifneq ($(wildcard $(FURNACE_SRC)/src/engine/engine.h),)
+FURNACE_SOURCES := $(shell find "$(FURNACE_SRC)/src" \( -name '*.cpp' -o -name '*.h' -o -name '*.ipp' \) 2>/dev/null)
+
+# Configuração CMake: só roda quando build.ninja não existe (1ª vez ou após
+# furnace-clean-cache). O próprio Ninja reconfigura quando CMakeLists.txt muda.
+$(SRC_DIR)/music/furnace-build-web/build.ninja:
+	cd "$(SRC_DIR)" && emcmake cmake -S "$(FURNACE_SRC)" -B music/furnace-build-web -G Ninja \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+		-DBUILD_GUI=OFF -DUSE_SDL2=OFF -DUSE_SNDFILE=ON \
+		-DWITH_JACK=OFF -DWITH_PORTAUDIO=OFF -DUSE_RTMIDI=OFF \
+		-DWITH_LOCALE=OFF -DUSE_BACKWARD=OFF -DWITH_JSON=OFF \
+		-DUSE_FREETYPE=OFF -DSYSTEM_ZLIB=OFF -DSYSTEM_LIBSNDFILE=OFF \
+		-DWARNINGS_ARE_ERRORS=OFF \
+		-DCMAKE_CXX_FLAGS="-fexceptions -include cstdlib -include cstdint"
+
+$(FURNACE_STAMP): $(FURNACE_SOURCES) $(SRC_DIR)/music/furnace-build-web/build.ninja
+	cmake --build "$(SRC_DIR)/music/furnace-build-web" --target furengine
+	mkdir -p "$(FURNACE_WEB_DIR)/extern"
+	cp "$(SRC_DIR)/music/furnace-build-web/libfurengine.a" "$(FURNACE_LIB)"
+	cd "$(SRC_DIR)/music/furnace-build-web" && find extern -name '*.a' -exec cp --parents {} "$(FURNACE_WEB_DIR)/" \;
+	cd "$(SRC_DIR)" && python3 music/gen_furnace_libs.py music/furnace-build-web libs/web/furnace-web
+	touch "$@"
+
+FURNACE_AUTO := $(FURNACE_STAMP)
+
+furnace-web: $(FURNACE_STAMP)
+
+# Artefatos que o build do Furnace produz: lib + manifesto + libs extern
+FURNACE_ARTIFACTS := $(FURNACE_LIB) $(FURNACE_DEPS_FILE) $(filter %.a,$(FURNACE_DEPS))
+
+# Auto-cura: se algum artefato está FALTANDO, invalida o stamp no parse,
+# para o rebuild rodar nesta mesma invocação (web/debug/production/web-game).
+ifneq ($(filter-out $(wildcard $(FURNACE_ARTIFACTS)),$(FURNACE_ARTIFACTS)),)
+$(shell rm -f "$(FURNACE_STAMP)")
+endif
+endif
+
+# A lib é produzida pelo script; esta regra só garante ordem/existência.
+$(FURNACE_LIB): $(FURNACE_AUTO)
+	@test -f "$@" || { echo "ERRO: $@ não gerado. Rode: make furnace-clean-cache && make debug"; exit 1; }
+
+# Use ao trocar de pasta/máquina (CMakeCache guarda caminho absoluto)
+furnace-clean-cache:
+	rm -rf "$(SRC_DIR)/music/furnace-build-web"
+
+furnace-info:
+	@echo "FURNACE_SRC  = $(FURNACE_SRC)"
+	@echo "FURNACE_AUTO = $(FURNACE_AUTO)"
+	@echo "STAMP        = $(FURNACE_STAMP)"
+	@if [ -f "$(FURNACE_SRC)/src/engine/engine.h" ]; then \
+		echo "engine.h     = OK (ramo COM fonte)"; \
+	else \
+		echo "engine.h     = AUSENTE (ramo pré-compilado)"; \
+	fi
+
 # ====================
 # VERIFICAÇÃO DAS LIBS
 # ====================
@@ -218,7 +290,8 @@ endif
 # Confere se as libs pré-compiladas necessárias existem.
 # Roda automaticamente como dependência de todas as builds (web, debug,
 # production, web-game, linux, static).
-check-libs:
+# O adapter é construído ANTES da verificação (evita ovo-galinha: check exige o .o que ele mesmo gateia)
+check-libs: $(FURNACE_AUTO) $(FUR_PLAYER_OBJ) $(LUA_WEB_LIB)
 	@missing=""; \
 	[ -f "$(FURNACE_LIB)" ]       || missing="$$missing  - $(FURNACE_LIB)\n"; \
 	[ -f "$(FURNACE_DEPS_FILE)" ] || missing="$$missing  - $(FURNACE_DEPS_FILE)\n"; \
@@ -234,7 +307,7 @@ check-libs:
 		printf "$$missing"; \
 		echo ""; \
 		echo "Se for o Furnace, regenere com:"; \
-		echo "  ./build_furnace.sh web ./furnace libs/web/furnace-web"; \
+		echo "  make furnace-web   (rebuilda a lib a partir da fonte do Furnace)"; \
 		echo ""; \
 		echo "Se for Raylib ou Lua, verifique se o repositório"; \
 		echo "está completo (git status, git checkout)."; \
@@ -303,6 +376,10 @@ web-game: check-libs $(WEB_GAME_OBJECTS) $(FUR_PLAYER_OBJ)
 # ====================
 
 lua-web:
+	./libs/web/lua-web/build_lua_web.sh
+
+# Auto-build da Lua web quando o artefato falta
+$(LUA_WEB_LIB):
 	./libs/web/lua-web/build_lua_web.sh
 
 # ====================
@@ -449,10 +526,11 @@ help:
 	@echo ""
 	@echo "Verificação (automática em todas as builds):"
 	@echo "  make check-libs     - Confere se as libs Web existem"
-	@echo ""
+	@echo "  make furnace-web    - Rebuilda a lib do Furnace (se a fonte existir)"
+	@echo "  make furnace-clean-cache - Limpa cache CMake (troca de pasta/máquina)"
 	@echo "Limpeza (pedem confirmação):"
 	@echo "  make clean          - Remove objetos e saídas do Lupinho"
 
-.PHONY: web debug production web-game linux static lua-web \
-        check-libs clean help
+.PHONY: web debug furnace-info production web-game linux static lua-web \
+        check-libs clean help furnace-web furnace-clean-cache
 

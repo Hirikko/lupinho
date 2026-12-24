@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <limits.h>
 #include <stdbool.h>
-
+#include <math.h>                 // ← adicionar (sqrt/fmod/floor/cos/sin)
 #include "lupi_functions.h"
 #include "raylib.h"
 
@@ -489,3 +489,208 @@ void lupi_palette_install_helpers(lua_State *L) {
     lua_pop(L, 1); // Palette
 }
 
+/* ============================================================================
+ * Pacote util (firmware 0.6.8+) — centralizado aqui. Aditivo: não toca o legado.
+ * ==========================================================================*/
+
+/* Switch de firmware. Padrão: mais novo. Jogos legados opt-in via LUPI_FIRMWARE. */
+static LupiFirmwareVersion lupi_fw_version = LUPI_FW_0_7_5;
+
+void lupi_firmware_set_version(LupiFirmwareVersion v) { lupi_fw_version = v; }
+LupiFirmwareVersion lupi_firmware_get_version(void) { return lupi_fw_version; }
+
+static const char *lupi_firmware_label(void) {
+    switch (lupi_fw_version) {
+        case LUPI_FW_0_6_7: return "LEGADO (0.6.7)";
+        case LUPI_FW_0_6_8: return "ATUAL (0.6.8)";
+        case LUPI_FW_0_7_0: return "ATUAL (0.7.0)";
+        default:            return "ATUAL (0.7.5)";
+    }
+}
+
+void lupi_firmware_configure_from_lua(lua_State *L) {
+    int definido = 0;
+    lua_getglobal(L, "LUPI_FIRMWARE");
+    if (lua_isstring(L, -1)) {
+        definido = 1;
+        const char *s = lua_tostring(L, -1);
+        if (strcmp(s, "0.6.7") == 0 || strcmp(s, "legacy") == 0 ||
+            strcmp(s, "legado") == 0) lupi_fw_version = LUPI_FW_0_6_7;
+        else if (strcmp(s, "0.6.8") == 0) lupi_fw_version = LUPI_FW_0_6_8;
+        else if (strcmp(s, "0.7.0") == 0) lupi_fw_version = LUPI_FW_0_7_0;
+        else if (strcmp(s, "0.7.5") == 0) lupi_fw_version = LUPI_FW_0_7_5;
+    }
+    lua_pop(L, 1);
+    /* Ao inserir um jogo, informa no log se ele roda como legado ou atual. */
+    printf(
+        "[Lupi] Firmware do jogo: %s%s\n",
+        lupi_firmware_label(),
+        definido ? "" : " | LUPI_FIRMWARE ausente, padrao ATUAL"
+    );
+}
+
+/* Lê campo numérico obrigatório; erro nomeia o campo faltante (docs util). */
+static lua_Number util_field(lua_State *L, int idx, const char *field, const char *fn) {
+    lua_getfield(L, idx, field);
+    if (!lua_isnumber(L, -1)) {
+        return (lua_Number)luaL_error(L, "%s: campo '%s' faltando ou inválido", fn, field);
+    }
+    lua_Number v = lua_tonumber(L, -1);
+    lua_pop(L, 1);
+    return v;
+}
+
+/* Devolve vetor: preenche a tabela de saída (out_idx>0) ou cria uma nova. */
+static int util_push_vec(lua_State *L, int out_idx, lua_Number x, lua_Number y) {
+    if (out_idx > 0) lua_pushvalue(L, out_idx);
+    else lua_newtable(L);
+    lua_pushnumber(L, x); lua_setfield(L, -2, "x");
+    lua_pushnumber(L, y); lua_setfield(L, -2, "y");
+    return 1;
+}
+
+static int lua_util_clamp(lua_State *L) {
+    lua_Number v = luaL_checknumber(L, 1), a = luaL_checknumber(L, 2), b = luaL_checknumber(L, 3);
+    lua_Number lo = a < b ? a : b, hi = a < b ? b : a;
+    lua_pushnumber(L, v < lo ? lo : (v > hi ? hi : v));
+    return 1;
+}
+static int lua_util_sign(lua_State *L) {
+    lua_Number v = luaL_checknumber(L, 1);
+    lua_pushinteger(L, v > 0 ? 1 : (v < 0 ? -1 : 0));
+    return 1;
+}
+static int lua_util_round(lua_State *L) {
+    lua_pushnumber(L, floor(luaL_checknumber(L, 1) + 0.5));
+    return 1;
+}
+static int lua_util_approach(lua_State *L) {
+    lua_Number cur = luaL_checknumber(L, 1), target = luaL_checknumber(L, 2), d = luaL_checknumber(L, 3);
+    if (d < 0) d = -d;
+    if (cur < target) { cur += d; if (cur > target) cur = target; }
+    else { cur -= d; if (cur < target) cur = target; }
+    lua_pushnumber(L, cur);
+    return 1;
+}
+static int lua_util_lerp(lua_State *L) {
+    lua_Number a = luaL_checknumber(L, 1), b = luaL_checknumber(L, 2), t = luaL_checknumber(L, 3);
+    lua_pushnumber(L, a + (b - a) * t);
+    return 1;
+}
+static int lua_util_wrap(lua_State *L) {
+    lua_Number v = luaL_checknumber(L, 1), lo = luaL_checknumber(L, 2), hi = luaL_checknumber(L, 3);
+    lua_Number range = hi - lo;
+    if (range <= 0) { lua_pushnumber(L, lo); return 1; }
+    lua_Number r = fmod(v - lo, range);
+    if (r < 0) r += range;
+    lua_pushnumber(L, lo + r);   /* [lo, hi) — nunca alcança hi */
+    return 1;
+}
+static int lua_util_flash(lua_State *L) {
+    lua_Number frame = luaL_checknumber(L, 1), hz = luaL_checknumber(L, 2);
+    if (hz <= 0) { lua_pushboolean(L, 1); return 1; }
+    lua_Number half = floor(frame * hz / 30.0);   /* 60 FPS: 2*hz meios-ciclos/s */
+    lua_pushboolean(L, fmod(half, 2.0) == 0.0);    /* true no frame 0 */
+    return 1;
+}
+static int lua_util_remap(lua_State *L) {
+    lua_Number v = luaL_checknumber(L, 1), a1 = luaL_checknumber(L, 2), b1 = luaL_checknumber(L, 3);
+    lua_Number a2 = luaL_checknumber(L, 4), b2 = luaL_checknumber(L, 5);
+    if (b1 == a1) { lua_pushnumber(L, a2); return 1; }
+    lua_pushnumber(L, a2 + (b2 - a2) * ((v - a1) / (b1 - a1)));
+    return 1;
+}
+static int lua_util_vec_normalize(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_Number x = util_field(L, 1, "x", "util.vec_normalize");
+    lua_Number y = util_field(L, 1, "y", "util.vec_normalize");
+    lua_Number len = sqrt(x * x + y * y), nx = 0, ny = 0;
+    if (len > 0) { nx = x / len; ny = y / len; }
+    int out = (lua_gettop(L) >= 2 && lua_istable(L, 2)) ? 2 : 0;
+    return util_push_vec(L, out, nx, ny);
+}
+static int lua_util_vec_dist_sq(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE); luaL_checktype(L, 2, LUA_TTABLE);
+    lua_Number dx = util_field(L, 1, "x", "util.vec_dist_sq") - util_field(L, 2, "x", "util.vec_dist_sq");
+    lua_Number dy = util_field(L, 1, "y", "util.vec_dist_sq") - util_field(L, 2, "y", "util.vec_dist_sq");
+    lua_pushnumber(L, dx * dx + dy * dy);
+    return 1;
+}
+static int lua_util_vec_dist(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE); luaL_checktype(L, 2, LUA_TTABLE);
+    lua_Number dx = util_field(L, 1, "x", "util.vec_dist") - util_field(L, 2, "x", "util.vec_dist");
+    lua_Number dy = util_field(L, 1, "y", "util.vec_dist") - util_field(L, 2, "y", "util.vec_dist");
+    lua_pushnumber(L, sqrt(dx * dx + dy * dy));
+    return 1;
+}
+static int lua_util_vec_from_angle(lua_State *L) {
+    lua_Number ang = luaL_checknumber(L, 1), len = 1.0;
+    int out = 0, top = lua_gettop(L);
+    if (top >= 2) { if (lua_istable(L, 2)) out = 2; else len = luaL_checknumber(L, 2); }
+    if (top >= 3 && lua_istable(L, 3)) out = 3;
+    return util_push_vec(L, out, cos(ang) * len, sin(ang) * len);
+}
+static int lua_util_point_in_rect(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE); luaL_checktype(L, 2, LUA_TTABLE);
+    lua_Number px = util_field(L, 1, "x", "util.point_in_rect"), py = util_field(L, 1, "y", "util.point_in_rect");
+    lua_Number rx = util_field(L, 2, "x", "util.point_in_rect"), ry = util_field(L, 2, "y", "util.point_in_rect");
+    lua_Number rw = util_field(L, 2, "w", "util.point_in_rect"), rh = util_field(L, 2, "h", "util.point_in_rect");
+    lua_pushboolean(L, px >= rx && px < rx + rw && py >= ry && py < ry + rh);
+    return 1;
+}
+static int lua_util_point_in_circ(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE); luaL_checktype(L, 2, LUA_TTABLE);
+    lua_Number dx = util_field(L, 1, "x", "util.point_in_circ") - util_field(L, 2, "x", "util.point_in_circ");
+    lua_Number dy = util_field(L, 1, "y", "util.point_in_circ") - util_field(L, 2, "y", "util.point_in_circ");
+    lua_Number cr = util_field(L, 2, "r", "util.point_in_circ");
+    lua_pushboolean(L, dx * dx + dy * dy <= cr * cr);
+    return 1;
+}
+static int lua_util_rect_overlap(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE); luaL_checktype(L, 2, LUA_TTABLE);
+    lua_Number ax = util_field(L, 1, "x", "util.rect_overlap"), ay = util_field(L, 1, "y", "util.rect_overlap");
+    lua_Number aw = util_field(L, 1, "w", "util.rect_overlap"), ah = util_field(L, 1, "h", "util.rect_overlap");
+    lua_Number bx = util_field(L, 2, "x", "util.rect_overlap"), by = util_field(L, 2, "y", "util.rect_overlap");
+    lua_Number bw = util_field(L, 2, "w", "util.rect_overlap"), bh = util_field(L, 2, "h", "util.rect_overlap");
+    lua_pushboolean(L, ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by);
+    return 1;
+}
+static int lua_util_circ_overlap(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE); luaL_checktype(L, 2, LUA_TTABLE);
+    lua_Number dx = util_field(L, 1, "x", "util.circ_overlap") - util_field(L, 2, "x", "util.circ_overlap");
+    lua_Number dy = util_field(L, 1, "y", "util.circ_overlap") - util_field(L, 2, "y", "util.circ_overlap");
+    lua_Number rr = util_field(L, 1, "r", "util.circ_overlap") + util_field(L, 2, "r", "util.circ_overlap");
+    lua_pushboolean(L, dx * dx + dy * dy <= rr * rr);
+    return 1;
+}
+static int lua_util_circ_rect_overlap(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE); luaL_checktype(L, 2, LUA_TTABLE);
+    lua_Number cx = util_field(L, 1, "x", "util.circ_rect_overlap"), cy = util_field(L, 1, "y", "util.circ_rect_overlap");
+    lua_Number cr = util_field(L, 1, "r", "util.circ_rect_overlap");
+    lua_Number rx = util_field(L, 2, "x", "util.circ_rect_overlap"), ry = util_field(L, 2, "y", "util.circ_rect_overlap");
+    lua_Number rw = util_field(L, 2, "w", "util.circ_rect_overlap"), rh = util_field(L, 2, "h", "util.circ_rect_overlap");
+    lua_Number nx = cx < rx ? rx : (cx > rx + rw ? rx + rw : cx);
+    lua_Number ny = cy < ry ? ry : (cy > ry + rh ? ry + rh : cy);
+    lua_Number dx = cx - nx, dy = cy - ny;
+    lua_pushboolean(L, dx * dx + dy * dy <= cr * cr);
+    return 1;
+}
+
+static const luaL_Reg lupi_util_lib[] = {
+    {"clamp", lua_util_clamp}, {"sign", lua_util_sign}, {"round", lua_util_round},
+    {"approach", lua_util_approach}, {"lerp", lua_util_lerp}, {"wrap", lua_util_wrap},
+    {"flash", lua_util_flash}, {"remap", lua_util_remap},
+    {"vec_normalize", lua_util_vec_normalize}, {"vec_dist", lua_util_vec_dist},
+    {"vec_dist_sq", lua_util_vec_dist_sq}, {"vec_from_angle", lua_util_vec_from_angle},
+    {"point_in_rect", lua_util_point_in_rect}, {"point_in_circ", lua_util_point_in_circ},
+    {"rect_overlap", lua_util_rect_overlap}, {"circ_overlap", lua_util_circ_overlap},
+    {"circ_rect_overlap", lua_util_circ_rect_overlap},
+    {NULL, NULL}
+};
+
+void lupi_functions_register(lua_State *L) {
+    /* util é aditivo: registrado sempre. O switch legado×novo gateia COMPORTAMENTO
+     * em tempo de chamada (lupi_firmware_get_version), não a presença de APIs novas. */
+    luaL_newlib(L, lupi_util_lib);
+    lua_setglobal(L, "util");
+}

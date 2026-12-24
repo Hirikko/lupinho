@@ -87,6 +87,5 @@ void hardware_constraints_lua_begin_frame(lua_State *L);
 void hardware_constraints_lua_end_frame(lua_State *L);
 bool hardware_constraints_lua_watchdog_triggered(void);
 bool hardware_constraints_lua_watchdog_enabled(void);
-uint32_t hardware_constraints_lua_instructions_live(void);
 
 #endif

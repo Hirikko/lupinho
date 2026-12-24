@@ -1,10 +1,11 @@
 #include "lupi_music.h"
 #include "music/fur_player.h"
-
+#include "lupi_functions.h"   /* switch legado×novo: lupi_firmware_get_version() */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <math.h>
 #include <lua.h>
 #include <lauxlib.h>
@@ -199,25 +200,24 @@ static unsigned char *LupiMusic_Decompress(
     return output;
 }
 
-/* Realiza validação dos blocos após INFO */
+/* Informações resumidas do módulo, para uma única linha de log. */
+typedef struct {
+    uint16_t version;
+    unsigned int chunks;
+    unsigned int instruments;
+    unsigned int patterns;
+} LupiMusic_ModuleInfo;
+
+/* Valida os blocos após INFO e conta chunks/instrumentos/padrões (silencioso). */
 static int LupiMusic_ValidateChunks(
     const unsigned char *data,
     size_t size,
-    size_t offset
+    size_t offset,
+    LupiMusic_ModuleInfo *info
 ){
-    unsigned int flag_count = 0;
-    unsigned int adir_count = 0;
-    unsigned int ins2_count = 0;
-    unsigned int smp2_count = 0;
-    unsigned int patn_count = 0;
-    unsigned int other_count = 0;
-
     unsigned int total_count = 0;
 
     while (offset < size) {
-
-        /* Todo bloco/chunk precisa de ao menos 8 bytes:
-           4 bytes para a tag + 4 bytes por tamanho */
         if (size - offset < 8) {
             printf(
                 "[Lupi_music] ERROR: incomplete chunk header at offset %zu\n",
@@ -227,10 +227,8 @@ static int LupiMusic_ValidateChunks(
         }
 
         const unsigned char *chunk = data + offset;
-
         uint32_t chunk_size = LupiMusic_ReadU32(chunk + 4);
 
-        /* Verifica se o chunk cabe dentro do arquivo */
         if ((size_t)chunk_size > size - offset - 8) {
             printf(
                 "[Lupi_music] ERROR: invalid chunk size at offset %zu\n",
@@ -239,96 +237,30 @@ static int LupiMusic_ValidateChunks(
             return 0;
         }
 
-        if (memcmp(chunk, "FLAG", 4) == 0) {
-            flag_count++;
-        }
-        else if (memcmp(chunk, "ADIR", 4) == 0) {
-            adir_count++;
-        }
-        else if (memcmp(chunk, "INS2", 4) == 0) {
-            ins2_count++;
-        }
-        else if (memcmp(chunk, "SMP2", 4) == 0) {
-            smp2_count++;
+        if (memcmp(chunk, "INS2", 4) == 0) {
+            info->instruments++;
         }
         else if (memcmp(chunk, "PATN", 4) == 0) {
-            patn_count++;
-        }
-        else {
-            other_count++;
+            info->patterns++;
         }
 
         total_count++;
-
-        /* Move para próximo chunk */
         offset += 8 + (size_t)chunk_size;
     }
 
-    printf("[Lupi_music] Chunk validation successful\n");
-    printf("[Lupi_music] Total chunks: %u\n", total_count);
-    printf("[Lupi_music] FLAG chunks: %u\n", flag_count);
-    printf("[Lupi_music] ADIR chunks: %u\n", adir_count);
-    printf("[Lupi_music] INS2 chunks: %u\n", ins2_count);
-    printf("[Lupi_music] SMP2 chunks: %u\n", smp2_count);
-    printf("[Lupi_music] PATN chunks: %u\n", patn_count);
-    printf("[Lupi_music] Padrões encontrados: %u\n", patn_count);
-    printf("[Lupi_music] Other chunks: %u\n", other_count);
-
+    info->chunks = total_count;
     return 1;
 }
 
-/* Mostra informações básicas dos instrumentos e padrões do módulo */
-static void LupiMusic_InspectMusicData(
-    const unsigned char *data,
-    size_t size,
-    size_t offset
-)
-{
-    unsigned int instrument_index = 0;
-    unsigned int pattern_index = 0;
-
-    while (offset < size) {
-
-        /* Verifica se existe espaço suficiente para o cabeçalho */
-        if (size - offset < 8) {
-            return;
-        }
-
-        const unsigned char *chunk = data + offset;
-        uint32_t chunk_size = LupiMusic_ReadU32(chunk + 4);
-
-        /* Evita acessar dados além do final do módulo */
-        if ((size_t)chunk_size > size - offset - 8) {
-            return;
-        }
-
-        if (memcmp(chunk, "INS2", 4) == 0) {
-            instrument_index++;
-        }
-        else if (memcmp(chunk, "PATN", 4) == 0) {
-            pattern_index++;
-        }
-
-        offset += 8 + (size_t)chunk_size;
-    }
-
-    printf(
-        "[Lupi_music] Instrumentos encontrados: %u\n",
-        instrument_index
-    );
-
-    printf(
-        "[Lupi_music] Padrões encontrados: %u\n",
-        pattern_index
-    );
-}
-
-/* Analisa o cabeçalho Furnace.  */
+/* Analisa o cabeçalho Furnace (silencioso; erros continuam verbosos). */
 static int LupiMusic_ParseFur(
     const unsigned char *data,
-    size_t size
+    size_t size,
+    LupiMusic_ModuleInfo *info
 )
 {
+    memset(info, 0, sizeof(*info));
+
     if (size < 32) {
         printf("[Lupi_music] ERROR: file is too small\n");
         return 0;
@@ -339,184 +271,187 @@ static int LupiMusic_ParseFur(
         return 0;
     }
 
-    uint16_t version = LupiMusic_ReadU16(data + 16);
+    info->version = LupiMusic_ReadU16(data + 16);
     uint32_t info_pointer = LupiMusic_ReadU32(data + 20);
-
-    printf("[Lupi_music] Furnace module detected\n");
-    printf("[Lupi_music] Format version: %u\n", version);
 
     if ((size_t)info_pointer > size - 8) {
         printf("[Lupi_music] ERROR: invalid information block pointer\n");
         return 0;
     }
 
-    const unsigned char *info = data + info_pointer;
+    const unsigned char *info_block = data + info_pointer;
 
-    if (memcmp(info, "INFO", 4) != 0) {
+    if (memcmp(info_block, "INFO", 4) != 0) {
         printf("[Lupi_music] ERROR: INFO block not found\n");
         return 0;
     }
 
-    uint32_t info_size = LupiMusic_ReadU32(info + 4);
-
-    printf("[Lupi_music] Information block: %.4s\n", (const char *)info);
-    printf(
-        "[Lupi_music] Information block size: %u bytes\n",
-        info_size
-    );
+    uint32_t info_size = LupiMusic_ReadU32(info_block + 4);
 
     if ((size_t)info_size > size - (size_t)info_pointer - 8) {
         printf("[Lupi_music] ERROR: invalid information block size\n");
         return 0;
     }
 
-    /* Primeiro chunk começa imediatamente após INFO */
     size_t next_chunk = (size_t)info_pointer + 8 + (size_t)info_size;
 
-    printf("[Lupi_music] Validando blocos restantes...\n");
-
-    if (!LupiMusic_ValidateChunks(data, size, next_chunk)) {
-        return 0;
-    }
-
-    /* Faz uma inspeção básica dos instrumentos e padrões */
-    LupiMusic_InspectMusicData(data, size, next_chunk);
-
-    return 1;
+    return LupiMusic_ValidateChunks(data, size, next_chunk, info);
 }
 
 /*
- * music.loop(nome)
- *
- * Carrega um arquivo Furnace e inicia sua reprodução.
+ * Contrato de release (firmware 0.6.8+):
+ *   modo novo:    somente "<base>.las";
+ *   modo legado:  "<base>" (releases antigos do codec) e "<base>.fur" (dev).
+ * O nome vindo do Lua pode trazer extensão (.fur/.las); ela é removida antes
+ * de aplicar a ordem do modo, para que o manifesto antigo e o novo funcionem
+ * sem furar o contrato de QUAL arquivo é lido em cada modo.
  */
-static int LupiMusic_Loop(lua_State *L)
+static void LupiMusic_StripAudioExtension(
+    const char *name,
+    char *base,
+    size_t base_size
+)
 {
-    const char *name = luaL_checkstring(L, 1);
+    size_t len = strlen(name);
+    const char *dot = strrchr(name, '.');
+    const char *slash = strrchr(name, '/');
+    /* Só trata como extensão de áudio um ponto após a última barra. */
+    if (dot && (!slash || dot > slash) &&
+        (strcmp(dot, ".fur") == 0 || strcmp(dot, ".las") == 0)) {
+        len = (size_t)(dot - name);
+        }
+        if (len >= base_size) len = base_size - 1;
+        memcpy(base, name, len);
+    base[len] = '\0';
+}
 
-    char path[1024];
+static int LupiMusic_ResolvePath(
+    const char *name,
+    char *out,
+    size_t out_size
+)
+{
+    char base[512];
+    LupiMusic_StripAudioExtension(name, base, sizeof(base));
 
-    snprintf(
-        path,
-        sizeof(path),
-        "%s/%s",
-        LupiMusic_GameDir,
-        name
-    );
+    if (lupi_firmware_get_version() >= LUPI_FW_0_6_8) {
+        /* Modo novo: somente .las */
+        snprintf(out, out_size, "%s/%s.las", LupiMusic_GameDir, base);
+        FILE *probe = fopen(out, "rb");
+        if (probe) { fclose(probe); return 1; }
+        return 0;
+    }
 
-    printf("[Lupi_music] Loading: %s\n", name);
+    /* Modo legado: release antigo sem extensão, depois .fur de dev. */
+    snprintf(out, out_size, "%s/%s", LupiMusic_GameDir, base);
+    FILE *probe = fopen(out, "rb");
+    if (probe) { fclose(probe); return 1; }
+    snprintf(out, out_size, "%s/%s.fur", LupiMusic_GameDir, base);
+    probe = fopen(out, "rb");
+    if (probe) { fclose(probe); return 1; }
+    return 0;
+}
 
+static int LupiMusic_Start(lua_State *L, int loops){
+  const char *name = luaL_checkstring(L, 1);
+  lua_Number fade = luaL_optnumber(L, 2, 0.0);
+  if (!isfinite((double)fade) || fade < 0.0) {
+    return luaL_argerror(L, 2, "fade deve ser um numero finito nao negativo");
+  }
+  if (fade > 10.0) fade = 10.0;
+  char path[1024];
+    if (!LupiMusic_ResolvePath(name, path, sizeof(path))) {
+        const bool novo =
+        (lupi_firmware_get_version() >= LUPI_FW_0_6_8);
+        printf(
+            "[Lupi_music] ERROR: musica nao encontrada: %s | modo %s | tentados: %s\n",
+            name,
+            novo ? "novo" : "legado",
+            novo ? "<nome>.las" : "<nome> e <nome>.fur"
+        );
+        return 0;
+    }
     size_t file_size = 0;
-
-    unsigned char *file_data = LupiMusic_ReadFile(
-        path,
-        &file_size
-    );
-
+    unsigned char *file_data = LupiMusic_ReadFile(path, &file_size);
     if (!file_data)
         return 0;
 
     unsigned char *fur_data = file_data;
     size_t fur_size = file_size;
+    int compressed = 0;
 
-    /*
-     * Se já começa com a assinatura Furnace,
-     * o arquivo não precisa ser descomprimido.
-     */
+    /* Se não começa com a assinatura Furnace, está comprimido em zlib. */
     if (file_size < 16 ||
         memcmp(file_data, LupiMusic_FurMagic, 16) != 0) {
+        compressed = 1;
+    fur_data = LupiMusic_Decompress(file_data, file_size, &fur_size);
+    free(file_data);
+    if (!fur_data)
+        return 0;
+        }
 
-        printf("[Lupi_music] Compressed file detected\n");
-
-        fur_data = LupiMusic_Decompress(
-            file_data,
-            file_size,
-            &fur_size
-        );
-
-        free(file_data);
-
-        if (!fur_data)
-            return 0;
-
-        printf("[Lupi_music] Decompression successful\n");
-    }
-
-    /*
-     * Mantém a inspeção auxiliar existente.
-     * O resultado não bloqueia o Furnace:
-     * DivEngine::load() é a validação definitiva.
-     */
-    if (!LupiMusic_ParseFur(fur_data, fur_size)) {
+        LupiMusic_ModuleInfo info;
+    if (!LupiMusic_ParseFur(fur_data, fur_size, &info)) {
         printf(
-            "[Lupi_music] WARNING: parser auxiliar encontrou inconsistências\n"
+            "[Lupi_music] WARNING: parser auxiliar encontrou inconsistencias em %s\n",
+            path
         );
     }
 
-
-    /*
-     * Diagnóstico: inicialização do player Furnace.
-     */
-    printf("[Lupi_music] Antes de fur_player_init()\n");
-
-    int init_result = fur_player_init();
-
-    printf(
-        "[Lupi_music] fur_player_init() retornou: %d\n",
-           init_result
-    );
-
-    if (!init_result) {
+    if (!fur_player_init()) {
         printf("[Lupi_music] ERROR: Furnace initialization failed\n");
         free(fur_data);
         return 0;
     }
 
-    /*
-     * Diagnóstico: carregamento do módulo.
-     */
-    printf("[Lupi_music] Antes de fur_player_load()\n");
-
-    int load_result = fur_player_load(fur_data, fur_size);
-
-    printf(
-        "[Lupi_music] fur_player_load() retornou: %d\n",
-           load_result
-    );
-
-    if (!load_result) {
-        printf("[Lupi_music] ERROR: Furnace load failed\n");
+    if (!fur_player_load(fur_data, fur_size)) {
+        printf("[Lupi_music] ERROR: Furnace load failed: %s\n", path);
         free(fur_data);
         return 0;
     }
 
     free(fur_data);
-
-    /*
-     * Diagnóstico: início da reprodução.
-     */
-    printf("[Lupi_music] Antes de fur_player_play()\n");
-
+    fur_player_set_loops(loops);
+    if (fade > 0.0) fur_player_fade_in((float)fade);
     fur_player_play();
 
-    printf("[Lupi_music] fur_player_play() executado\n");
-    printf("[Lupi_music] Playback started: %s\n", name);
+    /* Uma única linha por música, com o arquivo resolvido (.las no modo novo). */
+    printf(
+        "[Lupi_music] OK %s | %s | Furnace v%u | %u padroes | %u instrumentos | %s\n",
+        path,
+        fur_player_get_system_names(),
+           (unsigned int)info.version,
+           info.patterns,
+           info.instruments,
+           compressed ? "zlib" : "raw"
+    );
 
     return 0;
+}
+
+/** music.play(nome [, fade]) — toca 1x, sem loop.
+ *  Furnace: setLoops(0/-1)=infinito; setLoops(1)=toca 1x e para no fim. */
+static int LupiMusic_Play(lua_State *L){
+    return LupiMusic_Start(L, 1);
+}
+
+/** music.loop(nome [, fade]) — loop infinito. */
+static int LupiMusic_Loop(lua_State *L){
+    return LupiMusic_Start(L, -1);
 }
 
 /*
  * music.stop()
  */
-static int LupiMusic_Stop(lua_State *L)
-{
-    (void)L;
-
-    fur_player_stop();
-
-    printf("[Lupi_music] music.stop()\n");
-
-    return 0;
+static int LupiMusic_Stop(lua_State *L){
+  lua_Number fade = luaL_optnumber(L, 1, 0.0);
+  if (!isfinite((double)fade) || fade < 0.0) {
+    return luaL_argerror(L, 1, "fade deve ser um numero finito nao negativo");
+  }
+  if (fade > 10.0) fade = 10.0;
+  fur_player_stop_fade((float)fade);
+  printf("[Lupi_music] music.stop(fade=%.3f)\n", (double)fade);
+  return 0;
 }
 
 /*
@@ -671,37 +606,21 @@ static int LupiMusic_Volume(lua_State *L)
 
     if (!mask) {
 
-        duration = luaL_checknumber(L, 2);
-
-        if (!isfinite((double)duration) ||
-            duration < 0.0) {
-
-            return luaL_argerror(
-                L,
-                2,
-                "duracao deve ser um numero finito nao negativo"
-            );
+        duration = luaL_optnumber(L, 2, 0.05);
+        if (!isfinite((double)duration)||duration < 0.0) {
+            return luaL_argerror(L,2,"duracao deve ser um numero finito nao negativo");
         }
-
-        fur_player_set_volume(
-            (float)volume,
-            (float)duration
-        );
+        if (duration > 10.0) duration = 10.0;
+        fur_player_set_volume((float)volume,(float)duration);
 
         return 0;
     }
 
-    duration = luaL_checknumber(L, 3);
-
-    if (!isfinite((double)duration) ||
-        duration < 0.0) {
-
-        return luaL_argerror(
-            L,
-            3,
-            "duracao deve ser um numero finito nao negativo"
-        );
+    duration = luaL_optnumber(L, 3, 0.05);
+    if (!isfinite((double)duration)||duration < 0.0) {
+        return luaL_argerror(L,3,"duracao deve ser um numero finito nao negativo");
     }
+    if (duration > 10.0) duration = 10.0;
 
     for (int channel = 0;
          channel < LUPI_MUSIC_MAX_CHANNELS;
@@ -731,6 +650,7 @@ static int LupiMusic_Volume(lua_State *L)
 }
 
 static const luaL_Reg LupiMusic_Lib[] = {
+    {"play", LupiMusic_Play},
     {"loop", LupiMusic_Loop},
     {"stop", LupiMusic_Stop},
     {"volume", LupiMusic_Volume},

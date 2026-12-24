@@ -815,15 +815,6 @@ int lua_stat(lua_State *L) {
             value = (double)(emscripten_get_heap_max() / 1024.0);
             #endif
             break;
-        case 9: // Bytes usados no drawlist do frame em curso
-            {
-                const HardwareConstraintMetrics *m = hardware_constraints_get_metrics();
-                value = (double)m->drawlist_bytes;
-            }
-            break;
-        case 10: // Instruções Lua do frame em curso (valor EXATO ao vivo)
-            value = (double)hardware_constraints_lua_instructions_live();
-            break;
 
         default:
             value = 0.0;
@@ -837,13 +828,37 @@ int lua_stat(lua_State *L) {
 //----------------------------------------------------------------------------------
 // lua_api_init — create Lua state, bind ui.* table, expose button constants
 //----------------------------------------------------------------------------------
+/* Loga uma única vez por processo: versão do header vs. versão da biblioteca
+ * linkada. Divergência aqui causaria comportamento estranho sem erro claro. */
+static void lupi_log_lua_version(void) {
+    static int logged = 0;
+    if (logged) return;
+    logged = 1;
+#if LUA_VERSION_NUM >= 505
+    /* Lua 5.5+: lua_version devolve o número por valor (lua_Number). */
+    const int runtime = (int)lua_version(NULL);
+#else
+    /* Lua 5.4 e anteriores: devolve ponteiro para número estático. */
+    const int runtime = (int)*lua_version(NULL);
+#endif
+    printf(
+        "[Lupi] Lua: %s | header num=%d | runtime num=%d%s\n",
+        LUA_RELEASE,
+        LUA_VERSION_NUM,
+        runtime,
+        (runtime == LUA_VERSION_NUM) ? "" : "  <-- DIVERGENTE"
+    );
+}
+
 void lua_api_init(void) {
+    lupi_log_lua_version();
     lupi_functions_reset();
     hardware_constraints_reset_lua_watchdog();
     frame_counter = 0;
     globalLuaState = luaL_newstate();
     luaL_openlibs(globalLuaState);
     LupiMusic_Register(globalLuaState);
+    lupi_functions_register(globalLuaState);   // ← util (0.6.8+), aditivo
 
     lua_newtable(globalLuaState);
 
@@ -1029,8 +1044,8 @@ void lua_api_setup_game(const char *game_dir) {
     // Final installation covers games that create Palette late during startup.
     install_sprites_find(globalLuaState);
     install_palette_helpers(globalLuaState);
-
     hardware_constraints_update_from_lua();
+    lupi_firmware_configure_from_lua(globalLuaState);   // ← lê LUPI_FIRMWARE do jogo
 }
 
 //----------------------------------------------------------------------------------

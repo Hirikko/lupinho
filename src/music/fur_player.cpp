@@ -15,7 +15,7 @@
 #define FUR_PLAYER_RATE 44100
 #define FUR_PLAYER_CHANNELS 2
 #define FUR_PLAYER_BUFFER_FRAMES 256
-#define FUR_PLAYER_MAX_CHANNELS 16
+#define FUR_PLAYER_MAX_CHANNELS 128
 
 // Diagnóstico temporário de inicialização e callback.
 static unsigned int FurPlayer_InitCount = 0;
@@ -56,6 +56,8 @@ static float FurPlayer_ChannelRemaining[FUR_PLAYER_MAX_CHANNELS];
 static float FurPlayer_MasterCurrent = 1.0f;
 static float FurPlayer_MasterTarget = 1.0f;
 static float FurPlayer_MasterRemaining = 0.0f;
+static bool FurPlayer_StopAfterFade = false;
+static float FurPlayer_MasterRestore = 1.0f;
 
 /*
  * Inicializa todos os canais com ganho integral.
@@ -267,10 +269,18 @@ static void FurPlayer_ApplyMasterGain(
         if (FurPlayer_MasterRemaining > 0.0f) {
 
             if (elapsed >= FurPlayer_MasterRemaining) {
+
                 FurPlayer_MasterCurrent =
                     FurPlayer_MasterTarget;
 
                 FurPlayer_MasterRemaining = 0.0f;
+
+                if (FurPlayer_StopAfterFade) {
+                    FurPlayer_StopAfterFade = false;
+                    if (FurPlayer_Engine) FurPlayer_Engine->stop();
+                    FurPlayer_MasterTarget = FurPlayer_MasterRestore;
+                    FurPlayer_MasterCurrent = FurPlayer_MasterRestore;
+                }
 
             } else {
                 float fraction =
@@ -375,64 +385,33 @@ extern "C" int fur_player_init(void)
 
     FurPlayer_InitCount++;
 
-    std::printf(
-        "[FurPlayer] init #%u: entrada | engine=%p | initialized=%d\n",
-        FurPlayer_InitCount,
-        static_cast<void *>(FurPlayer_Engine),
-                FurPlayer_State
-    );
-
-    std::printf("[FurPlayer] init: entrada\n");
-
     if (FurPlayer_State == FUR_PLAYER_READY) {
-        std::printf("[FurPlayer] init: Pronto\n");
         return 1;
     }
 
     if (FurPlayer_State == FUR_PLAYER_INITIALIZING) {
-        std::printf("[FurPlayer] init: Inicializando\n");
         return 0;
     }
 
     FurPlayer_State = FUR_PLAYER_INITIALIZING;
     FurPlayer_ResetChannelGains();
 
-    std::printf("[FurPlayer] init: Inicializado\n");
-
     // Inicializa o logger do Furnace apenas uma vez.
     if (!FurPlayer_LoggerReady) {
-        std::printf("[FurPlayer] init: inicializando logger\n");
-
         initLog(stdout);
-
         FurPlayer_LoggerReady = true;
-
-        std::printf("[FurPlayer] init: logger inicializado\n");
     }
-
-    std::printf("[FurPlayer] init: criando DivEngine\n");
 
     FurPlayer_Engine = new (std::nothrow) DivEngine();
 
     if (!FurPlayer_Engine) {
-        std::printf("[FurPlayer] ERRO: sem memória para DivEngine\n");
-        return 0;
+      return 0;
     }
 
-    std::printf("[FurPlayer] preInit: iniciando\n");
     FurPlayer_Engine->preInit();
-    std::printf("[FurPlayer] preInit: concluído\n");
-
     FurPlayer_Engine->setAudio(DIV_AUDIO_DUMMY);
 
-    std::printf("[FurPlayer] init: antes de DivEngine::init\n");
-
     bool engine_result = FurPlayer_Engine->init();
-
-    std::printf(
-        "[FurPlayer] init: DivEngine::init retornou %d\n",
-        engine_result
-    );
 
     if (!engine_result) {
         FurPlayer_Engine->quit(false);
@@ -441,19 +420,10 @@ extern "C" int fur_player_init(void)
         return 0;
     }
 
-    std::printf("[FurPlayer] init: verificando dispositivo Raylib\n");
-
     bool audio_ready = IsAudioDeviceReady();
-
-    std::printf(
-        "[FurPlayer] init: dispositivo Raylib pronto = %d\n",
-        audio_ready
-    );
 
     if (!audio_ready)
         return 0;
-
-    std::printf("[FurPlayer] init: antes de LoadAudioStream\n");
 
     FurPlayer_Stream = LoadAudioStream(
         FUR_PLAYER_RATE,
@@ -461,11 +431,7 @@ extern "C" int fur_player_init(void)
         FUR_PLAYER_CHANNELS
     );
 
-    std::printf("[FurPlayer] init: depois de LoadAudioStream\n");
-
     if (!IsAudioStreamValid(FurPlayer_Stream)) {
-        std::printf("[FurPlayer] ERRO: falha ao criar AudioStream");
-
         FurPlayer_Engine->quit(false);
         delete FurPlayer_Engine;
         FurPlayer_Engine = NULL;
@@ -473,23 +439,19 @@ extern "C" int fur_player_init(void)
     }
 
     FurPlayer_StreamReady = true;
-
-    std::printf("[FurPlayer] init: antes de SetAudioStreamCallback\n");
-
     SetAudioStreamCallback(
         FurPlayer_Stream,
         FurPlayer_AudioCallback
     );
 
-    std::printf("[FurPlayer] init: antes de PlayAudioStream\n");
-
     PlayAudioStream(FurPlayer_Stream);
-
-    std::printf("[FurPlayer] init: depois de PlayAudioStream\n");
-
     FurPlayer_State = FUR_PLAYER_READY;
 
-    std::printf("[FurPlayer] Furnace inicializado\n");
+    std::printf(
+      "[FurPlayer] init ok | %d Hz | %d canais\n",
+      FUR_PLAYER_RATE,
+      FUR_PLAYER_CHANNELS
+    );
 
     return 1;
 }
@@ -586,11 +548,61 @@ extern "C" void fur_player_play(void)
     if (FurPlayer_State != FUR_PLAYER_READY || !FurPlayer_Engine)
         return;
 
-    FurPlayer_Engine->setLoops(-1);
+    {
+        std::lock_guard<std::mutex> lock(FurPlayer_VolumeMutex);
+        if (FurPlayer_StopAfterFade) {
+            FurPlayer_StopAfterFade = false;
+            FurPlayer_MasterTarget = FurPlayer_MasterRestore;
+            FurPlayer_MasterCurrent = FurPlayer_MasterRestore;
+            FurPlayer_MasterRemaining = 0.0f;
+        }
+    }
     FurPlayer_Engine->play();
 
     std::printf("[FurPlayer] Reprodução iniciada\n");
 }
+
+/* Nº de passadas: -1 ou 0 = infinito; 1 = toca 1x e para; N = toca N vezes. */
+extern "C" void fur_player_set_loops(int loops)
+{
+    if (FurPlayer_State != FUR_PLAYER_READY || !FurPlayer_Engine)
+        return;
+    FurPlayer_Engine->setLoops(loops);
+}
+
+/* Fade-in do volume geral: começa em 0 e sobe ao alvo em `seconds`. */
+extern "C" void fur_player_fade_in(float seconds)
+{
+    if (FurPlayer_State != FUR_PLAYER_READY || !FurPlayer_Engine)
+        return;
+    if (!std::isfinite(seconds) || seconds <= 0.0f)
+        return;
+    std::lock_guard<std::mutex> lock(FurPlayer_VolumeMutex);
+    if (FurPlayer_StopAfterFade) {
+        FurPlayer_StopAfterFade = false;
+        FurPlayer_MasterTarget = FurPlayer_MasterRestore;
+    }
+    FurPlayer_MasterCurrent = 0.0f;
+    FurPlayer_MasterRemaining = seconds;
+}
+
+/* Para com fade-out do volume geral; ao fim, restaura o alvo e para o engine. */
+extern "C" void fur_player_stop_fade(float seconds)
+{
+    if (FurPlayer_State != FUR_PLAYER_READY || !FurPlayer_Engine)
+        return;
+    if (!std::isfinite(seconds) || seconds <= 0.0f) {
+        FurPlayer_Engine->stop();
+        return;
+    }
+    std::lock_guard<std::mutex> lock(FurPlayer_VolumeMutex);
+    FurPlayer_StopAfterFade = true;
+    FurPlayer_MasterRestore = FurPlayer_MasterTarget;
+    FurPlayer_MasterTarget = 0.0f;
+    FurPlayer_MasterRemaining = seconds;
+}
+
+
 
 /*
  * Para a música, mas mantém o stream ativo.
@@ -643,7 +655,40 @@ extern "C" void fur_player_shutdown(void)
     std::printf("[FurPlayer] Player encerrado\n");
 }
 
+extern "C" const char *fur_player_get_system_names(void)
+{
+  static char buffer[256];
+  buffer[0] = '\0';
+
+  if (FurPlayer_State != FUR_PLAYER_READY || !FurPlayer_Engine) {
+    return buffer;
+  }
+
+  DivSong &song = FurPlayer_Engine->song;
+  bool first = true;
+
+  for (int i = 0; i < DIV_MAX_CHIPS; i++) {
+    DivSystem sys = song.system[i];
+    if (sys == DIV_SYSTEM_NULL) continue;
+
+    const char *name = FurPlayer_Engine->getSystemName(sys);
+    if (!name || name[0] == '\0') continue;
+
+    if (!first) {
+      strncat(buffer, " + ", sizeof(buffer) - strlen(buffer) - 1);
+    }
+    strncat(buffer, name, sizeof(buffer) - strlen(buffer) - 1);
+    first = false;
+  }
+
+  if (buffer[0] == '\0') {
+    strncpy(buffer, "desconhecido", sizeof(buffer) - 1);
+  }
+
+  return buffer;
+}
+
 void reportError(String what)
 {
-    logE("%s", what);
+  logE("%s", what);
 }

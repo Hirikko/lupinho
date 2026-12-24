@@ -4,6 +4,8 @@
 #include <stddef.h>
 
 #ifdef __cplusplus
+extern "C" void fur_player_shutdown(void);
+extern "C" const char *fur_player_get_system_names(void);
 extern "C" {
 #endif
 
@@ -18,6 +20,9 @@ void fur_player_play(void);
 
 // Interrompe a música atual.
 void fur_player_stop(void);
+void fur_player_set_loops(int loops);
+void fur_player_fade_in(float seconds);
+void fur_player_stop_fade(float seconds);
 
 // Define o volume externo de um canal lógico.
 void fur_player_set_channel_volume(
@@ -34,6 +39,11 @@ void fur_player_set_volume(
 
 // Encerra o player sem fechar o dispositivo de áudio da Raylib.
 void fur_player_shutdown(void);
+
+// Nomes dos sistemas (chips) do módulo carregado, ex.:
+// "NES (Ricoh 2A03) + Konami VRC6" ou "Yamaha YM2612 (OPN2) + TI SN76489".
+// Retorna string estática; vazia se nenhum módulo estiver carregado.
+const char *fur_player_get_system_names(void);
 
 #ifdef __cplusplus
 }
